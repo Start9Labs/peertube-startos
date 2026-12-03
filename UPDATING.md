@@ -16,5 +16,6 @@ Read the release's changelog for an **IMPORTANT NOTES** section: it names manual
 2. Set the version in `startos/versions/current.ts` to `<version>:0`.
 3. If the release notes raise the PostgreSQL floor above the pinned `postgres` major, the bump also needs a database upgrade path; a major change to `postgres:<n>-alpine` cannot be made by editing the tag alone.
 4. Check upstream's `support/docker/production/config/custom-environment-variables.yaml` at the new tag for renamed variables among those `peertubeEnv` in `startos/utils.ts` sets.
+5. Confirm the image still ships the schema migrator and `update-host` imported by `applyOriginCommand` in `startos/utils.ts`.
 
 PeerTube runs its own schema migrations on start.

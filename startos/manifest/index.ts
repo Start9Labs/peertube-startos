@@ -13,7 +13,7 @@ export const manifest = setupManifest({
   volumes: ['startos', 'peertube', 'db', 'valkey'],
   images: {
     peertube: {
-      source: { dockerTag: 'chocobozzz/peertube:v8.3.2' },
+      source: { dockerTag: 'chocobozzz/peertube:v9.0.0' },
       arch: ['x86_64', 'aarch64'],
     },
     postgres: {
