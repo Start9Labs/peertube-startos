@@ -17,7 +17,8 @@ export const POSTGRES_USER = 'peertube'
 
 /** Records the origin PeerTube's database was last written for, so a changed primary URL triggers `update-host`. */
 const APPLIED_ORIGIN_PATH = '/data/.startos-origin'
-const ENTRYPOINT = '/usr/local/bin/entrypoint.sh'
+const PEERTUBE_NODE = ['/usr/local/bin/entrypoint.sh', 'node'] as const
+const PEERTUBE_SCRIPT_DIR = './dist/scripts'
 
 export function postgresSub(effects: T.Effects, name = 'postgres') {
   return sdk.SubContainer.of(
@@ -164,22 +165,32 @@ export function peertubeEnv(args: {
 
 /** Run a PeerTube script the way the image runs its server: through the entrypoint, which drops to the `peertube` user. */
 export function peertubeScript(script: string, ...args: string[]) {
-  return [ENTRYPOINT, 'node', `dist/scripts/${script}.js`, ...args]
+  return [...PEERTUBE_NODE, `${PEERTUBE_SCRIPT_DIR}/${script}.js`, ...args]
 }
 
 /**
  * Rewrites the local URLs in the database when the origin changed since the
  * last start. Absent marker means a database not yet created, which PeerTube
  * then builds for the current origin.
+ * `update-host` requires the current schema even before the daemon starts.
  */
 export function applyOriginCommand(origin: string): [string, ...string[]] {
   return [
     'sh',
-    '-c',
-    [
-      `want='${origin}'`,
-      `if [ -f ${APPLIED_ORIGIN_PATH} ] && [ "$(cat ${APPLIED_ORIGIN_PATH})" != "$want" ]; then ${peertubeScript('update-host').join(' ')} || exit 1; fi`,
-      `printf %s "$want" > ${APPLIED_ORIGIN_PATH}`,
-    ].join('; '),
+    '-ec',
+    `want=$1
+shift
+if [ -f ${APPLIED_ORIGIN_PATH} ] && [ "$(cat ${APPLIED_ORIGIN_PATH})" != "$want" ]; then
+  "$@"
+fi
+printf '%s' "$want" > ${APPLIED_ORIGIN_PATH}`,
+    'apply-origin',
+    origin,
+    ...PEERTUBE_NODE,
+    '--input-type=module',
+    '-e',
+    `import { migrate } from './dist/core/initializers/migrator.js'
+await migrate()
+await import('${PEERTUBE_SCRIPT_DIR}/update-host.js')`,
   ]
 }

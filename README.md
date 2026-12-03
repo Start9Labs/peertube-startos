@@ -40,7 +40,7 @@ The package runs upstream's images unmodified, for x86_64 and aarch64, in three 
 | `postgres`   | `postgres` (Alpine)   | The database, listening on `127.0.0.1` only                                                       |
 | `valkey`     | `valkey/valkey`       | Redis-compatible job queue and cache, listening on `127.0.0.1` only, with append-only persistence |
 
-Before the server starts, a oneshot (`apply-origin`, in the `peertube` subcontainer) compares the primary URL with the one the database was last written for, and runs PeerTube's `update-host` script when they differ. Transcoding runs in the server's own process with FFmpeg on the CPU.
+Before the server starts, a oneshot (`apply-origin`, in the `peertube` subcontainer) compares the primary URL with the one the database was last written for. When they differ, it runs PeerTube's schema migrator before running `update-host`. Transcoding runs in the server's own process with FFmpeg on the CPU.
 
 ## Volume and Data Layout
 
