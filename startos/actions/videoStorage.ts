@@ -2,10 +2,11 @@ import { storeJson } from '../fileModels/store.json'
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
 import {
+  abandonRestoredLibrary,
   defaultVideoFolder,
   folderPattern,
   internalVideoLocation,
-} from '../utils'
+} from '../videoStorage'
 
 const { InputSpec, Value } = sdk
 
@@ -37,7 +38,10 @@ export const videoStorage = sdk.Action.withInput(
         ),
         values: Object.fromEntries([
           [internalVideoLocation, i18n('This server')],
-          ...writable.map((g) => [g.id, g.name]),
+          ...writable.map((g) => [
+            g.id,
+            i18n('Shared volume: ${volume}', { volume: g.name }),
+          ]),
         ]),
         default: internalVideoLocation,
       }
@@ -45,14 +49,16 @@ export const videoStorage = sdk.Action.withInput(
     folder: Value.text({
       name: i18n('Folder'),
       description: i18n(
-        'On a shared volume, the folder PeerTube keeps its videos in, created if it does not exist.',
+        'The folder on the shared volume. Use a folder reserved for PeerTube, or choose the existing library after a restore.',
       ),
       required: true,
       default: defaultVideoFolder,
       patterns: [
         {
           regex: folderPattern,
-          description: i18n('One folder name, without slashes'),
+          description: i18n(
+            'One folder name, without slashes or surrounding spaces',
+          ),
         },
       ],
     }),
@@ -68,6 +74,7 @@ export const videoStorage = sdk.Action.withInput(
 
   async ({ effects, input }) => {
     if (input.location === internalVideoLocation) {
+      await abandonRestoredLibrary()
       await storeJson.merge(effects, { videoVolume: null })
       return
     }
@@ -82,7 +89,7 @@ export const videoStorage = sdk.Action.withInput(
       )
     await storeJson.merge(effects, {
       videoVolume: grant.id,
-      videoFolder: input.folder.trim(),
+      videoFolder: input.folder,
     })
   },
 )

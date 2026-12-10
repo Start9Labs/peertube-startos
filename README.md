@@ -39,9 +39,9 @@ The package runs upstream's images unmodified, for x86_64 and aarch64, in four s
 | `peertube`      | `chocobozzz/peertube` | The PeerTube server, through the image's own entrypoint, which drops to the `peertube` user       |
 | `postgres`      | `postgres` (Alpine)   | The database, listening on `127.0.0.1` only                                                       |
 | `valkey`        | `valkey/valkey`       | Redis-compatible job queue and cache, listening on `127.0.0.1` only, with append-only persistence |
-| `video-storage` | `chocobozzz/peertube` | Moves the video folders when **Video Storage** changes location                                   |
+| `video-storage` | `chocobozzz/peertube` | Temporary subcontainer that checks or moves the video library                                     |
 
-Before the server starts, the `video-storage` oneshot checks the location recorded in `/data/.startos-video-location` against the one **Video Storage** chose. When they differ, it checks the destination has room, copies the three video folders there, deletes the old copies, and records the new location. Then a oneshot (`apply-origin`, in the `peertube` subcontainer) compares the primary URL with the one the database was last written for. When they differ, it runs PeerTube's schema migrator before running `update-host`. Transcoding runs in the server's own process with FFmpeg on the CPU.
+Before the server starts, the `prepare-video-storage` oneshot compares the active location in `/data/.startos-video-location` with the one **Video Storage** chose. It copies the library and records the new active location before removing old files. After an interruption, the checkpoint distinguishes retrying the copy from finishing cleanup. The `apply-origin` oneshot then compares the primary URL with the one the database was last written for. When they differ, it runs PeerTube's schema migrator before running `update-host`. Transcoding runs in the server's own process with FFmpeg on the CPU.
 
 ## Volume and Data Layout
 
@@ -110,7 +110,7 @@ Four actions, all user-facing.
 - **Set Root Password**: run it when the root password is lost, or right after install (it is the critical task). The first run only stores the password, and PeerTube applies it when it creates `root`. Later runs need the service running: they pipe the password into PeerTube's `reset-password` script in a temporary subcontainer, without restarting PeerTube. Each run replaces the password. It returns the username (`root`) and the password.
 - **Set Primary URL**: run it to move the instance to a different address, typically from `.local` to a public domain before federating. It restarts PeerTube. On a changed origin (scheme, host or port), `apply-origin` runs `update-host` before the server starts. That script rewrites every local actor, video, comment, playlist and torrent URL, and takes longer the bigger the library. PeerTube refuses to move an instance that follows other servers, so while the database is reachable the action checks for accepted server follows and fails with a message rather than store the URL. While the service is stopped it can't check; if follows exist, `update-host` then fails and PeerTube won't start until the URL is set back. Remote instances keep the old address for anything they already fetched. Repeating it with the same URL changes nothing.
 - **Configure SMTP**: disabled (default), StartOS system SMTP, or a custom server. Sign-up email verification, password resets and notifications need it. It restarts PeerTube.
-- **Video Storage**: this server (default), or a folder on a shared volume PeerTube has read-write access to. It restarts PeerTube, which moves the existing videos before it starts again. Moving back to this server, or to another volume, moves them the same way. Any volume kind can be chosen, local included.
+- **Video Storage**: changes the requested location; the active location changes only once the move has copied the library. A normal move requires an empty destination library. Keep the same selection to retry an interrupted copy. If the selection changes before the copy completes, partial files on the abandoned shared destination are left in place.
 
 ## Tasks
 
@@ -121,10 +121,10 @@ Two critical tasks. Each blocks starting the service until it clears.
 
 ## Health Checks
 
-Two checks are visible, plus **Video Storage** when it fails; the PostgreSQL and Valkey checks are internal.
+Three checks are visible; the PostgreSQL and Valkey checks are internal.
 
 - **Web Interface**: `GET /api/v1/ping` on port 9000, with a 5-minute grace period. First start and upgrades run database migrations before the server listens, and a large `update-host` runs before it as well, so a long "starting" right after install, an update or a URL change is normal. A failure past that usually means `apply-origin` failed (look for `Cannot update host` in the logs) or PeerTube exited. The logs show which.
-- **Video Storage**: shown only when PeerTube can't start because of its video location: the chosen volume is no longer granted, is read-only, or is unavailable, or the videos can't be moved off a previous volume that is unavailable or read-only. Nothing else starts until it's resolved. The grant is read reactively, so revoking it, changing its access or availability, or renaming the volume restarts PeerTube.
+- **Video Storage**: reports storage preparation before the website starts. If a move fails, check both the current and requested volume for a writable grant and availability. Keep or restore access to the source until the move completes. A grant change restarts PeerTube and checks storage again.
 - **Email**: `success` while SMTP is configured, `disabled` otherwise. It sends nothing, so a configured but wrong server still shows `success`; PeerTube's logs show the delivery errors.
 
 ## Backups and Restore
@@ -133,7 +133,7 @@ The database is dumped and replayed; the files are copied.
 
 - **PostgreSQL**: `pg_dump` at backup time. Restore builds a fresh cluster and replays the dump. The `db` volume's files are never copied.
 - **`startos`** and **`valkey`**: copied whole, the job queue included.
-- **`peertube`**: copied whole, minus `/data/tmp`, `/data/cache`, `/data/logs` and `/data/redundancy` (scratch space, cached remote media, logs, and mirrored copies of other instances' videos, all regenerated). Original and transcoded videos are included while they're on this server, so a backup is as large as the library. Videos on a shared volume are not in PeerTube's backup: StartOS backs up the shared volume as its own item, and restores it as a new local volume with a new ID and no grants. Until the user grants that copy and chooses it in **Video Storage**, the **Video Storage** check fails. A location chosen while the recorded volume is gone is used as it is, with nothing moved, so choose the copy that holds the videos.
+- **`peertube`**: copied whole, minus `/data/tmp`, `/data/cache`, `/data/logs` and `/data/redundancy` (scratch space, cached remote media, logs, and mirrored copies of other instances' videos, all regenerated). Original and transcoded videos are included while they're on this server, so a backup is as large as the library. Videos on a shared volume are not in PeerTube's backup: StartOS backs up the shared volume as its own item, and restores it as a new local volume with a new ID and no grants. A restore with an active shared library waits for the user to select an existing shared library, even when the old volume is still granted. Choosing **This server** instead starts PeerTube without those video files; everything else, the database and video entries included, is restored. This selection does not move files or clean up the old shared source. A backup taken during a move can contain partial or leftover local copies; the restore preserves them under `/data/.startos-video-residue.*` rather than treating them as the active library.
 
 A restore does not bring back a public domain added to the interfaces. The **Set Primary URL** task is raised and the service stays stopped until the domain is re-added or another address chosen. Choosing a different address triggers `update-host` like any other URL change.
 
@@ -198,5 +198,5 @@ tasks:
 health_checks:
   - peertube
   - email
-  - video-storage (only when the video location blocks start)
+  - video-storage
 ```
