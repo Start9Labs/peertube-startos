@@ -48,7 +48,7 @@ const dict = {
 
   // actions/videoStorage.ts
   "Choose where PeerTube keeps its video files: on this server, where PeerTube's backups include them, or in a folder on a shared volume, such as an attached drive.": 32,
-  "PeerTube restarts and moves every video file to the new location before it starts again, which can take a long time. Videos on a shared volume are not in PeerTube's backups.": 33,
+  "Moving the library restarts PeerTube and can take a long time. Videos on shared volumes are not in PeerTube's backups. If PeerTube is waiting for a restored library, choosing This server starts it without those videos.": 33,
   Location: 34,
   'A shared volume appears here once you grant PeerTube read and write access to it.': 35,
   'This server': 36,

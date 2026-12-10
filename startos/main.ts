@@ -35,7 +35,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     )
   }
 
-  const location = (await requestedVideoLocation.const(effects)) ?? null
+  const request = await requestedVideoLocation.const(effects)
   const grants = await sdk.getSharedVolumes(effects).const()
   let storageHealth: T.NamedHealthCheckResultKindInput = {
     result: 'starting',
@@ -51,7 +51,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
   })
   let target: ReturnType<typeof resolveVideoTarget>
   try {
-    target = resolveVideoTarget(location, grants)
+    target = resolveVideoTarget(request, grants)
   } catch (err) {
     storageHealth = { result: 'failure', message: (err as Error).message }
     return daemons
@@ -123,7 +123,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         fn: async (_sub, signal) => {
           try {
             await app.eager()
-            await prepareVideoStorage(effects, signal, grants, target, location)
+            await prepareVideoStorage(effects, signal, grants, target)
           } catch (err) {
             if (!signal.aborted)
               storageHealth = {

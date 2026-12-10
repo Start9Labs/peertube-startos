@@ -2,7 +2,6 @@ import { storeJson } from '../fileModels/store.json'
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
 import {
-  abandonRestoredLibrary,
   defaultVideoFolder,
   folderPattern,
   internalVideoLocation,
@@ -19,7 +18,7 @@ export const videoStorage = sdk.Action.withInput(
       "Choose where PeerTube keeps its video files: on this server, where PeerTube's backups include them, or in a folder on a shared volume, such as an attached drive.",
     ),
     warning: i18n(
-      "PeerTube restarts and moves every video file to the new location before it starts again, which can take a long time. Videos on a shared volume are not in PeerTube's backups.",
+      "Moving the library restarts PeerTube and can take a long time. Videos on shared volumes are not in PeerTube's backups. If PeerTube is waiting for a restored library, choosing This server starts it without those videos.",
     ),
     allowedStatuses: 'any',
     group: null,
@@ -43,7 +42,7 @@ export const videoStorage = sdk.Action.withInput(
             i18n('Shared volume: ${volume}', { volume: g.name }),
           ]),
         ]),
-        default: internalVideoLocation,
+        default: null,
       }
     }),
     folder: Value.text({
@@ -67,14 +66,15 @@ export const videoStorage = sdk.Action.withInput(
   async () => {
     const store = await storeJson.read().once()
     return {
-      location: store?.videoVolume ?? internalVideoLocation,
+      ...(store?.videoVolume === undefined
+        ? {}
+        : { location: store.videoVolume ?? internalVideoLocation }),
       folder: store?.videoFolder ?? defaultVideoFolder,
     }
   },
 
   async ({ effects, input }) => {
     if (input.location === internalVideoLocation) {
-      await abandonRestoredLibrary()
       await storeJson.merge(effects, { videoVolume: null })
       return
     }

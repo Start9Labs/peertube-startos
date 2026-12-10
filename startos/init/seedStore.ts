@@ -15,6 +15,7 @@ export const seedStore = sdk.setupOnInit(async (effects, kind) => {
       len: 24,
     }),
     peertubeSecret: utils.getDefaultString({ charset: '0-9,a-f', len: 64 }),
+    videoVolume: null,
   })
   // The image's config nulls upstream's default, and PeerTube cannot create root without one.
   await localConfigJson.merge(effects, {

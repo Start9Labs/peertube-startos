@@ -49,11 +49,16 @@ const videoDirs = {
   PEERTUBE_STORAGE_ORIGINAL_VIDEO_FILES: 'original-video-files',
 }
 
-export const requestedVideoLocation = storeJson.read((s) =>
-  s.videoVolume
-    ? { volume: s.videoVolume, folder: s.videoFolder ?? defaultVideoFolder }
-    : null,
-)
+type VideoRequest = { location: VideoLocation } | null
+
+export const requestedVideoLocation = storeJson.read((s): VideoRequest => {
+  if (s.videoVolume === undefined) return null
+  return {
+    location: s.videoVolume
+      ? { volume: s.videoVolume, folder: s.videoFolder ?? defaultVideoFolder }
+      : null,
+  }
+})
 
 async function readCheckpoint(): Promise<Checkpoint> {
   const text = await readFile(videoLocationFile, 'utf8').catch((err) => {
@@ -92,16 +97,16 @@ export const restoreVideoStorage = sdk.setupOnInit(async (effects, kind) => {
   } else if (state.phase !== 'ready') {
     await writeCheckpoint({ phase: 'ready', active })
   }
-  await storeJson.merge(effects, {
-    videoVolume: null,
-    ...(active ? { videoFolder: active.folder } : {}),
-  })
+  await storeJson.update(
+    effects,
+    (store) =>
+      store && {
+        ...store,
+        videoVolume: active ? undefined : null,
+        ...(active ? { videoFolder: active.folder } : {}),
+      },
+  )
 })
-
-export async function abandonRestoredLibrary() {
-  if ((await readCheckpoint()).phase === 'restore')
-    await writeCheckpoint({ phase: 'ready', active: null })
-}
 
 function sameLocation(a: VideoLocation, b: VideoLocation) {
   return a?.volume === b?.volume && a?.folder === b?.folder
@@ -144,8 +149,13 @@ function resolveMount(
   return { root: `${mountpoint}/${folder}`, shared: { grant, mountpoint } }
 }
 
-export function resolveVideoTarget(location: VideoLocation, grants: Grants) {
-  return resolveMount(location, grants, videoMount)
+export function resolveVideoTarget(request: VideoRequest, grants: Grants) {
+  const location = request?.location ?? null
+  return {
+    ...resolveMount(location, grants, videoMount),
+    location,
+    awaitingChoice: request === null,
+  }
 }
 
 export function mountVideoStorage(...volumes: VideoMount[]) {
@@ -318,20 +328,21 @@ export async function prepareVideoStorage(
   effects: T.Effects,
   signal: AbortSignal,
   grants: Grants,
-  target: VideoMount,
-  requested: VideoLocation,
+  target: ReturnType<typeof resolveVideoTarget>,
 ) {
+  const requested = target.location
   let state = await readCheckpoint()
   if (state.phase === 'restore') {
-    if (!requested)
+    if (target.awaitingChoice)
       throw new Error(
         i18n(
           'Grant the restored shared volume to PeerTube and select its existing library in Video Storage, or choose This server to start without those videos.',
         ),
       )
-    await withVideoStorage(effects, signal, [target], (run) =>
-      run(
-        `
+    if (requested)
+      await withVideoStorage(effects, signal, [target], (run) =>
+        run(
+          `
       check_library "$1"
       for dir in $dirs; do
         check_tree "$1/$dir"
@@ -339,9 +350,9 @@ export async function prepareVideoStorage(
       done
       check_access "$1"
     `,
-        target.root,
-      ),
-    )
+          target.root,
+        ),
+      )
     signal.throwIfAborted()
     await writeCheckpoint({ phase: 'ready', active: requested })
     return
@@ -350,7 +361,7 @@ export async function prepareVideoStorage(
   if (state.phase === 'cleanup') {
     const { from, active, transfer } = state
     const source = resolveMount(from, grants, previousVideoMount)
-    const current = resolveVideoTarget(active, grants)
+    const current = resolveMount(active, grants, videoMount)
     await withVideoStorage(effects, signal, [source, current], (run) =>
       finishMove(run, source.root, current.root, transfer, active),
     )
