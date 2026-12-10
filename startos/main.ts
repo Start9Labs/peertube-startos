@@ -1,3 +1,4 @@
+import { T } from '@start9labs/start-sdk'
 import { storeJson } from './fileModels/store.json'
 import { i18n } from './i18n'
 import { primaryUrl } from './primaryUrl'
@@ -6,7 +7,6 @@ import {
   applyOriginCommand,
   getSmtpCredentials,
   peertubeEnv,
-  peertubeMounts,
   postgresEnv,
   postgresSub,
   POSTGRES_USER,
@@ -15,6 +15,13 @@ import {
   uiPort,
   valkeySub,
 } from './utils'
+import {
+  mountVideoStorage,
+  prepareVideoStorage,
+  requestedVideoLocation,
+  resolveVideoTarget,
+  videoEnv,
+} from './videoStorage'
 
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting PeerTube'))
@@ -28,21 +35,43 @@ export const main = sdk.setupMain(async ({ effects }) => {
     )
   }
 
+  const request = await requestedVideoLocation.const(effects)
+  const grants = await sdk.getSharedVolumes(effects).const()
+  let storageHealth: T.NamedHealthCheckResultKindInput = {
+    result: 'starting',
+    message: null,
+  }
+  const daemons = sdk.Daemons.of(effects).addHealthCheck('video-storage', {
+    ready: {
+      display: i18n('Video Storage'),
+      gracePeriod: 0,
+      fn: () => storageHealth,
+    },
+    requires: [],
+  })
+  let target: ReturnType<typeof resolveVideoTarget>
+  try {
+    target = resolveVideoTarget(request, grants)
+  } catch (err) {
+    storageHealth = { result: 'failure', message: (err as Error).message }
+    return daemons
+  }
+
   const secrets = await requireSecrets()
   const rootPassword = await storeJson.read((s) => s.rootPassword).once()
   const smtp = await getSmtpCredentials(effects, smtpSelection)
-  const env = peertubeEnv({ url, secrets, smtp })
+  const env = { ...peertubeEnv({ url, secrets, smtp }), ...videoEnv(target) }
 
   const pg = postgresSub(effects)
   const valkey = valkeySub(effects)
   const app = sdk.SubContainer.of(
     effects,
     { imageId: 'peertube' },
-    peertubeMounts,
+    mountVideoStorage(target),
     'peertube',
   )
 
-  return sdk.Daemons.of(effects)
+  return daemons
     .addDaemon('postgres', {
       subcontainer: pg,
       exec: {
@@ -88,6 +117,28 @@ export const main = sdk.setupMain(async ({ effects }) => {
       },
       requires: [],
     })
+    .addOneshot('prepare-video-storage', {
+      subcontainer: null,
+      exec: {
+        fn: async (_sub, signal) => {
+          try {
+            await app.eager()
+            await prepareVideoStorage(effects, signal, grants, target)
+          } catch (err) {
+            if (!signal.aborted)
+              storageHealth = {
+                result: 'failure',
+                message: (err as Error).message,
+              }
+            throw err
+          }
+          if (!signal.aborted)
+            storageHealth = { result: 'success', message: null }
+          return null
+        },
+      },
+      requires: [],
+    })
     .addOneshot('apply-origin', {
       subcontainer: app,
       exec: {
@@ -96,7 +147,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         cwd: '/app',
         user: 'root',
       },
-      requires: ['postgres', 'valkey'],
+      requires: ['postgres', 'valkey', 'prepare-video-storage'],
     })
     .addDaemon('peertube', {
       subcontainer: app,

@@ -38,6 +38,25 @@ const dict = {
   // init/
   'PeerTube cannot start without a primary URL. Choose the address it publishes its videos and identity under.': 24,
   'Set the root password before PeerTube first starts, so the administrator account is yours.': 25,
+
+  // main.ts
+  'Video Storage': 26,
+  'PeerTube no longer has a shared volume it needs. Grant it read and write access again.': 27,
+  'PeerTube has read-only access to ${volume}. Grant it read and write access.': 28,
+  'The shared volume ${volume} is not available.': 29,
+  'Grant the restored shared volume to PeerTube and select its existing library in Video Storage, or choose This server to start without those videos.': 30,
+
+  // actions/videoStorage.ts
+  "Choose where PeerTube keeps its video files: on this server, where PeerTube's backups include them, or in a folder on a shared volume, such as an attached drive.": 32,
+  "Moving the library restarts PeerTube and can take a long time. Videos on shared volumes are not in PeerTube's backups. If PeerTube is waiting for a restored library, choosing This server starts it without those videos.": 33,
+  Location: 34,
+  'A shared volume appears here once you grant PeerTube read and write access to it.': 35,
+  'This server': 36,
+  Folder: 37,
+  'The folder on the shared volume. Use a folder reserved for PeerTube, or choose the existing library after a restore.': 38,
+  'One folder name, without slashes or surrounding spaces': 39,
+  'Grant PeerTube read and write access to a shared volume first, then choose it here.': 40,
+  'Shared volume: ${volume}': 41,
 } as const
 
 /**

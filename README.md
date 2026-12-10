@@ -32,35 +32,38 @@
 
 ## Image and Container Runtime
 
-The package runs upstream's images unmodified, for x86_64 and aarch64, in three subcontainers:
+The package runs upstream's images unmodified, for x86_64 and aarch64, in four subcontainers:
 
-| Subcontainer | Image                 | Purpose                                                                                           |
-| ------------ | --------------------- | ------------------------------------------------------------------------------------------------- |
-| `peertube`   | `chocobozzz/peertube` | The PeerTube server, through the image's own entrypoint, which drops to the `peertube` user       |
-| `postgres`   | `postgres` (Alpine)   | The database, listening on `127.0.0.1` only                                                       |
-| `valkey`     | `valkey/valkey`       | Redis-compatible job queue and cache, listening on `127.0.0.1` only, with append-only persistence |
+| Subcontainer    | Image                 | Purpose                                                                                           |
+| --------------- | --------------------- | ------------------------------------------------------------------------------------------------- |
+| `peertube`      | `chocobozzz/peertube` | The PeerTube server, through the image's own entrypoint, which drops to the `peertube` user       |
+| `postgres`      | `postgres` (Alpine)   | The database, listening on `127.0.0.1` only                                                       |
+| `valkey`        | `valkey/valkey`       | Redis-compatible job queue and cache, listening on `127.0.0.1` only, with append-only persistence |
+| `video-storage` | `chocobozzz/peertube` | Temporary subcontainer that checks or moves the video library                                     |
 
-Before the server starts, a oneshot (`apply-origin`, in the `peertube` subcontainer) compares the primary URL with the one the database was last written for. When they differ, it runs PeerTube's schema migrator before running `update-host`. Transcoding runs in the server's own process with FFmpeg on the CPU.
+Before the server starts, the `prepare-video-storage` oneshot compares the active location in `/data/.startos-video-location` with the one **Video Storage** chose. It copies the library and records the new active location before removing old files. After an interruption, the checkpoint distinguishes retrying the copy from finishing cleanup. The `apply-origin` oneshot then compares the primary URL with the one the database was last written for. When they differ, it runs PeerTube's schema migrator before running `update-host`. Transcoding runs in the server's own process with FFmpeg on the CPU.
 
 ## Volume and Data Layout
 
 Four volumes hold everything the service keeps.
 
-| Volume     | Mount point                       | Contents                                                                                                    |
-| ---------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `startos`  | —                                 | `store.json`: generated secrets, the primary URL, the root password, the SMTP selection                     |
-| `peertube` | `/data` (subpath `data`)          | Videos (original, web, HLS), thumbnails, avatars, captions, plugins, logs, caches; `.startos-origin` marker |
-| `peertube` | `/config` (subpath `config`)      | `local-production.json`, the settings PeerTube's admin panel writes                                         |
-| `db`       | `/var/lib/postgresql`             | The PostgreSQL cluster (`PGDATA` at `/var/lib/postgresql/data`)                                             |
-| `valkey`   | `/data` in the `valkey` container | Valkey's append-only file: queued transcodes, federation deliveries and other jobs                          |
+| Volume     | Mount point                       | Contents                                                                                                                                   |
+| ---------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `startos`  | —                                 | `store.json`: generated secrets, the primary URL, the root password, the SMTP selection                                                    |
+| `peertube` | `/data` (subpath `data`)          | Videos (original, web, HLS), thumbnails, avatars, captions, plugins, logs, caches; `.startos-origin` and `.startos-video-location` markers |
+| `peertube` | `/config` (subpath `config`)      | `local-production.json`, the settings PeerTube's admin panel writes                                                                        |
+| `db`       | `/var/lib/postgresql`             | The PostgreSQL cluster (`PGDATA` at `/var/lib/postgresql/data`)                                                                            |
+| `valkey`   | `/data` in the `valkey` container | Valkey's append-only file: queued transcodes, federation deliveries and other jobs                                                         |
 
 `/data` grows with the video library. Every upload is kept as an original plus one transcoded copy per enabled resolution.
+
+The package declares shared volumes. When **Video Storage** chooses one, it is mounted read-write at `/srv/videos`, and `PEERTUBE_STORAGE_WEB_VIDEOS`, `PEERTUBE_STORAGE_STREAMING_PLAYLISTS` and `PEERTUBE_STORAGE_ORIGINAL_VIDEO_FILES` point PeerTube at `web-videos/`, `streaming-playlists/` and `original-video-files/` in the chosen folder. Thumbnails, captions, uploads in progress and everything else stay in `/data`.
 
 ## File Models
 
 The package owns `store.json` and seeds one key in PeerTube's own settings file. Everything else is configured in PeerTube's admin panel.
 
-- **`store.json`** (`startos` volume, JSON). At install it gets a PostgreSQL password and `PEERTUBE_SECRET` (generated once, never rotated), plus the `.local` address as the primary URL. **Set Primary URL**, **Set Root Password** and **Configure SMTP** write it afterwards. It is not meant to be edited by hand.
+- **`store.json`** (`startos` volume, JSON). At install it gets a PostgreSQL password and `PEERTUBE_SECRET` (generated once, never rotated), plus the `.local` address as the primary URL. **Set Primary URL**, **Set Root Password**, **Configure SMTP** and **Video Storage** write it afterwards. It is not meant to be edited by hand.
 - **`/config/local-production.json`** (`peertube` volume, JSON). Seeded at install with `admin.email: admin@example.com`, because the image's own config nulls that value and PeerTube cannot create `root` without one. After that the file belongs to PeerTube: its admin panel (**Administration → Settings → Configuration**) rewrites it, and the package never touches it again.
 
 Settings the package owns go to PeerTube as `PEERTUBE_*` environment variables, re-applied on every start. Such a variable overrides the same setting in `local-production.json`, so these cannot be changed from the admin panel:
@@ -70,6 +73,7 @@ Settings the package owns go to PeerTube as `PEERTUBE_*` environment variables, 
 - `secrets.peertube`
 - SMTP, but only while **Configure SMTP** selects a server; with it disabled, PeerTube's own defaults apply (email off)
 - `peertube.check_latest_version.enabled: false`, since StartOS handles updates
+- the three video storage paths, but only while **Video Storage** chooses a shared volume
 
 `PT_INITIAL_ROOT_PASSWORD` is passed too. PeerTube reads it only on the start that finds no users in the database.
 
@@ -101,11 +105,12 @@ Whoever opens the address first cannot claim the instance: `root` exists before 
 
 ## Actions
 
-Three actions, all user-facing.
+Four actions, all user-facing.
 
 - **Set Root Password**: run it when the root password is lost, or right after install (it is the critical task). The first run only stores the password, and PeerTube applies it when it creates `root`. Later runs need the service running: they pipe the password into PeerTube's `reset-password` script in a temporary subcontainer, without restarting PeerTube. Each run replaces the password. It returns the username (`root`) and the password.
 - **Set Primary URL**: run it to move the instance to a different address, typically from `.local` to a public domain before federating. It restarts PeerTube. On a changed origin (scheme, host or port), `apply-origin` runs `update-host` before the server starts. That script rewrites every local actor, video, comment, playlist and torrent URL, and takes longer the bigger the library. PeerTube refuses to move an instance that follows other servers, so while the database is reachable the action checks for accepted server follows and fails with a message rather than store the URL. While the service is stopped it can't check; if follows exist, `update-host` then fails and PeerTube won't start until the URL is set back. Remote instances keep the old address for anything they already fetched. Repeating it with the same URL changes nothing.
 - **Configure SMTP**: disabled (default), StartOS system SMTP, or a custom server. Sign-up email verification, password resets and notifications need it. It restarts PeerTube.
+- **Video Storage**: changes the requested location; the active location changes only once the move has copied the library. A normal move requires an empty destination library. Keep the same selection to retry an interrupted copy. If the selection changes before the copy completes, partial files on the abandoned shared destination are left in place.
 
 ## Tasks
 
@@ -116,9 +121,10 @@ Two critical tasks. Each blocks starting the service until it clears.
 
 ## Health Checks
 
-Two checks are visible; the PostgreSQL and Valkey checks are internal.
+Three checks are visible; the PostgreSQL and Valkey checks are internal.
 
 - **Web Interface**: `GET /api/v1/ping` on port 9000, with a 5-minute grace period. First start and upgrades run database migrations before the server listens, and a large `update-host` runs before it as well, so a long "starting" right after install, an update or a URL change is normal. A failure past that usually means `apply-origin` failed (look for `Cannot update host` in the logs) or PeerTube exited. The logs show which.
+- **Video Storage**: reports storage preparation before the website starts. If a move fails, check both the current and requested volume for a writable grant and availability. Keep or restore access to the source until the move completes. A grant change restarts PeerTube and checks storage again.
 - **Email**: `success` while SMTP is configured, `disabled` otherwise. It sends nothing, so a configured but wrong server still shows `success`; PeerTube's logs show the delivery errors.
 
 ## Backups and Restore
@@ -127,7 +133,7 @@ The database is dumped and replayed; the files are copied.
 
 - **PostgreSQL**: `pg_dump` at backup time. Restore builds a fresh cluster and replays the dump. The `db` volume's files are never copied.
 - **`startos`** and **`valkey`**: copied whole, the job queue included.
-- **`peertube`**: copied whole, minus `/data/tmp`, `/data/cache`, `/data/logs` and `/data/redundancy` (scratch space, cached remote media, logs, and mirrored copies of other instances' videos, all regenerated). Original and transcoded videos are included, so a backup is as large as the library.
+- **`peertube`**: copied whole, minus `/data/tmp`, `/data/cache`, `/data/logs` and `/data/redundancy` (scratch space, cached remote media, logs, and mirrored copies of other instances' videos, all regenerated). Original and transcoded videos are included while they're on this server, so a backup is as large as the library. Videos on a shared volume are not in PeerTube's backup: StartOS backs up the shared volume as its own item, and restores it as a new local volume with a new ID and no grants. A restore with an active shared library waits for the user to select an existing shared library, even when the old volume is still granted; **Video Storage** opens with no location selected until they do. Choosing **This server** instead starts PeerTube without those video files; everything else, the database and video entries included, is restored. This selection does not move files or clean up the old shared source. A backup taken during a move can contain partial or leftover local copies; the restore preserves them under `/data/.startos-video-residue.*` rather than treating them as the active library.
 
 A restore does not bring back a public domain added to the interfaces. The **Set Primary URL** task is raised and the service stays stopped until the domain is re-added or another address chosen. Choosing a different address triggers `update-host` like any other URL change.
 
@@ -147,7 +153,8 @@ A restore does not bring back a public domain added to the interfaces. The **Set
 package_id: peertube
 image: chocobozzz/peertube
 architectures: [x86_64, aarch64]
-subcontainers: [peertube, postgres, valkey]
+subcontainers: [peertube, postgres, valkey, video-storage]
+shared_volumes: optional, read-write, video folders only
 volumes:
   startos: (store.json)
   peertube: /data (subpath data), /config (subpath config)
@@ -174,6 +181,7 @@ startos_managed_env_vars:
   - PEERTUBE_LIVE_RTMP_PORT
   - PEERTUBE_PEERTUBE_CHECK_LATEST_VERSION_ENABLED
   - PEERTUBE_SMTP_* (while SMTP is configured)
+  - PEERTUBE_STORAGE_{WEB_VIDEOS,STREAMING_PLAYLISTS,ORIGINAL_VIDEO_FILES} (while Video Storage chooses a shared volume)
   - PT_INITIAL_ROOT_PASSWORD
 dependencies: none
 interfaces:
@@ -183,10 +191,12 @@ actions:
   - set-root-password
   - set-primary-url
   - configure-smtp
+  - video-storage
 tasks:
   - { action: set-root-password, severity: critical }
   - { action: set-primary-url, severity: critical }
 health_checks:
   - peertube
   - email
+  - video-storage
 ```

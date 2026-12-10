@@ -11,6 +11,7 @@ export const manifest = setupManifest({
   donationUrl: 'https://support.joinpeertube.org',
   description: { short, long },
   volumes: ['startos', 'peertube', 'db', 'valkey'],
+  sharedVolumes: true,
   images: {
     peertube: {
       source: { dockerTag: 'chocobozzz/peertube:v9.0.0' },

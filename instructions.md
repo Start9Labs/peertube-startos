@@ -42,6 +42,9 @@ Viewers watching the same video share pieces of it with each other through their
 - **Set Root Password**: generates a new password for `root`, for when you've lost the current one.
 - **Set Primary URL**: moves the instance to another address. PeerTube rewrites its own links and restarts; on a big library this can take several minutes.
 - **Configure SMTP**: use StartOS's email settings, your own mail server, or none.
+- **Video Storage**: moves your video library to a shared volume such as an attached drive. Grant PeerTube read and write access, then choose a new or empty folder reserved for PeerTube. Other services can read that library but must not write to it. PeerTube stays offline until the move finishes; check **Video Storage** for progress or errors. Keep both locations accessible until the move completes.
+
+Back up the shared volume separately from PeerTube. After restoring PeerTube and the shared volume, grant PeerTube access to the restored copy and select the existing library folder in **Video Storage**. If the shared volume can't be restored, choose **This server** to start PeerTube without those videos. Uninstalling PeerTube does not remove videos on a shared volume.
 
 ### Publishing through a tunnel
 
