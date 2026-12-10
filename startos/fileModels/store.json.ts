@@ -8,6 +8,9 @@ const shape = z.looseObject({
   primaryUrl: z.string().optional().catch(undefined),
   rootPassword: z.string().optional().catch(undefined),
   smtp: smtpShape,
+  // A shared volume's ID; unset keeps videos on the peertube volume.
+  videoVolume: z.string().nullable().optional().catch(undefined),
+  videoFolder: z.string().optional().catch(undefined),
 })
 
 export const storeJson = FileHelper.json(

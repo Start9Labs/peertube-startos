@@ -17,6 +17,23 @@ export const POSTGRES_USER = 'peertube'
 
 /** Records the origin PeerTube's database was last written for, so a changed primary URL triggers `update-host`. */
 const APPLIED_ORIGIN_PATH = '/data/.startos-origin'
+/** Records where the video files are, so a changed Video Storage choice moves them before PeerTube starts. */
+const VIDEO_LOCATION_PATH = '/data/.startos-video-location'
+export const videoLocationFile = sdk.volumes.peertube.subpath(
+  'data/.startos-video-location',
+)
+export const internalVideoLocation = 'internal'
+// On the subcontainer's own filesystem, never inside a package volume.
+export const videoMount = '/srv/videos'
+export const previousVideoMount = '/srv/previous-videos'
+export const defaultVideoFolder = 'PeerTube'
+// A single folder name: no slash, and not . or ..
+export const folderPattern = '^(?!\\.{1,2}$)[^/\\\\]{1,64}$'
+const VIDEO_DIRS = {
+  PEERTUBE_STORAGE_WEB_VIDEOS: 'web-videos',
+  PEERTUBE_STORAGE_STREAMING_PLAYLISTS: 'streaming-playlists',
+  PEERTUBE_STORAGE_ORIGINAL_VIDEO_FILES: 'original-video-files',
+}
 const PEERTUBE_NODE = ['/usr/local/bin/entrypoint.sh', 'node'] as const
 const PEERTUBE_SCRIPT_DIR = './dist/scripts'
 
@@ -25,7 +42,7 @@ export function postgresSub(effects: T.Effects, name = 'postgres') {
     effects,
     { imageId: 'postgres' },
     sdk.Mounts.of().mountVolume({
-      volumeId: 'db',
+      volume: sdk.volumes.db,
       subpath: null,
       mountpoint: POSTGRES_MOUNTPOINT,
       readonly: false,
@@ -39,7 +56,7 @@ export function valkeySub(effects: T.Effects, name = 'valkey') {
     effects,
     { imageId: 'valkey' },
     sdk.Mounts.of().mountVolume({
-      volumeId: 'valkey',
+      volume: sdk.volumes.valkey,
       subpath: null,
       mountpoint: '/data',
       readonly: false,
@@ -50,13 +67,13 @@ export function valkeySub(effects: T.Effects, name = 'valkey') {
 
 export const peertubeMounts = sdk.Mounts.of()
   .mountVolume({
-    volumeId: 'peertube',
+    volume: sdk.volumes.peertube,
     subpath: 'data',
     mountpoint: '/data',
     readonly: false,
   })
   .mountVolume({
-    volumeId: 'peertube',
+    volume: sdk.volumes.peertube,
     subpath: 'config',
     mountpoint: '/config',
     readonly: false,
@@ -140,6 +157,8 @@ export function peertubeEnv(args: {
   url: string
   secrets: { postgresPassword: string; peertubeSecret: string }
   smtp: T.SmtpValue | null
+  /** Where the video folders are, when not on the peertube volume. */
+  videoRoot?: string
 }): Record<string, string> {
   const { hostname, port, https } = toOrigin(args.url)
   return {
@@ -160,7 +179,66 @@ export function peertubeEnv(args: {
     PEERTUBE_LIVE_RTMP_PORT: String(rtmpPort),
     PEERTUBE_PEERTUBE_CHECK_LATEST_VERSION_ENABLED: 'false',
     ...smtpEnv(args.smtp),
+    ...(args.videoRoot
+      ? Object.fromEntries(
+          Object.entries(VIDEO_DIRS).map(([k, d]) => [
+            k,
+            `${args.videoRoot}/${d}/`,
+          ]),
+        )
+      : {}),
   }
+}
+
+/**
+ * Moves the video folders from `src` to `dst` when `want` differs from the
+ * recorded location, then records `want`. An empty `src` adopts `dst` as it
+ * is. It refuses a move the destination has no room for. The copy finishes
+ * before any source file is deleted, so an interrupted move repeats from the
+ * start.
+ */
+export function videoStorageCommand(
+  want: string,
+  src: string,
+  dst: string,
+): [string, ...string[]] {
+  return [
+    'sh',
+    '-ec',
+    `want=$1 src=$2 dst=$3
+shift 3
+have=$(cat ${VIDEO_LOCATION_PATH} 2>/dev/null || echo ${internalVideoLocation})
+for d in "$@"; do mkdir -p "$dst/$d"; done
+# A network share keeps its own owner, which PeerTube can already write to.
+chown peertube:peertube "$dst" 2>/dev/null || true
+for d in "$@"; do chown peertube:peertube "$dst/$d" 2>/dev/null || true; done
+if [ "$have" != "$want" ]; then
+  if [ -n "$src" ]; then
+    need=0
+    for d in "$@"; do
+      if [ -d "$src/$d" ]; then need=$((need + $(du -sk "$src/$d" | cut -f1))); fi
+    done
+    free=$(df -Pk "$dst" | awk 'NR==2 {print $4}')
+    if [ "$need" -gt "$free" ]; then
+      echo "Moving the videos needs $need KiB but $dst has $free KiB free." >&2
+      exit 1
+    fi
+    for d in "$@"; do
+      if [ -d "$src/$d" ]; then cp -R "$src/$d/." "$dst/$d/"; fi
+    done
+    chown -R peertube:peertube "$dst" 2>/dev/null || true
+    for d in "$@"; do
+      if [ -d "$src/$d" ]; then find "$src/$d" -mindepth 1 -delete; fi
+    done
+  fi
+  printf '%s' "$want" > ${VIDEO_LOCATION_PATH}
+fi`,
+    'video-storage',
+    want,
+    src,
+    dst,
+    ...Object.values(VIDEO_DIRS),
+  ]
 }
 
 /** Run a PeerTube script the way the image runs its server: through the entrypoint, which drops to the `peertube` user. */

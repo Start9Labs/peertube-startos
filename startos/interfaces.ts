@@ -33,6 +33,7 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
   // port StartOS terminates is offered.
   const rtmpOrigin = await host.bindPort(rtmpPort, {
     protocol: null,
+    transport: 'tcp',
     preferredExternalPort: rtmpPort,
     secure: null,
     addSsl: { preferredExternalPort: rtmpsPort, alpn: null },
