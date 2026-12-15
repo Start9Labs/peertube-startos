@@ -14,7 +14,7 @@ export const manifest = setupManifest({
   sharedVolumes: true,
   images: {
     peertube: {
-      source: { dockerTag: 'chocobozzz/peertube:v9.0.0' },
+      source: { dockerTag: 'chocobozzz/peertube:v9.0.1' },
       arch: ['x86_64', 'aarch64'],
     },
     postgres: {
